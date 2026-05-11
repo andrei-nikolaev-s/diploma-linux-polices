@@ -1,0 +1,9 @@
+# Python environment
+.venv/
+
+# .xml and .docx files
+*.xml
+*.docx
+
+# Keep the template in repo
+!input.example.xml
