@@ -4,6 +4,7 @@
 # .xml and .docx files
 *.xml
 *.docx
+data/*
 
 # Keep the templates in repo
 !input.example.xml
