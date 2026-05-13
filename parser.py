@@ -10,17 +10,17 @@ TEMPLATE = "template/template.docx"
 TEMPALTE_XML = "template/template.xml"
 OUTPUT_DOCX = "data/diploma.docx"
 
-def get_or_add_style(doc: DocumentObject, style_name: str):
+def get_or_add_style(doc: DocumentObject, style_name: str, type: WD_STYLE_TYPE = WD_STYLE_TYPE.PARAGRAPH):
     try:
-        style_id = doc.styles.get_style_id(style_name, WD_STYLE_TYPE.PARAGRAPH)
+        style_id = doc.styles.get_style_id(style_name, type)
         if not style_id:
             raise ValueError
     
-        style = doc.styles.get_by_id(style_id, WD_STYLE_TYPE.PARAGRAPH)
+        style = doc.styles.get_by_id(style_id, type)
         if not style:
             raise ValueError
     except:
-        style = doc.styles.add_style(style_name, WD_STYLE_TYPE.PARAGRAPH)
+        style = doc.styles.add_style(style_name, type)
     
     return style
 
@@ -40,18 +40,18 @@ def setup_document(docx_file: str):
     paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     paragraph_format.space_after = Pt(0)
 
-    # Стиль для параграфа приложений, примечаний, сносок и примеров (Small Paragraph)
-    small_style = get_or_add_style(doc, 'Small Paragraph')
-    small_font = small_style.font
-    small_font.name = 'Times New Roman'
-    small_font.size = Pt(12)
-    small_format = small_style.paragraph_format
-    small_format.line_spacing = 1.5
-    small_format.first_line_indent = Cm(1.25)
-    small_format.left_indent = Mm(5)
-    small_format.right_indent = Mm(5)
-    small_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-    small_format.space_after = Pt(0)
+    # Стиль для таблиц (Table Pragraph)
+    table_style = get_or_add_style(doc, 'Table Pragraph', WD_STYLE_TYPE.TABLE)
+    table_font = table_style.font
+    table_font.name = 'Times New Roman'
+    table_font.size = Pt(12)
+    table_format = table_style.paragraph_format
+    table_format.line_spacing = 1.5
+    table_format.first_line_indent = Cm(1.25)
+    table_format.left_indent = Mm(5)
+    table_format.right_indent = Mm(5)
+    table_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    table_format.space_after = Pt(0)
 
     # Настройка стиля Заголовок 1 (h1)
     h1_style = doc.styles.add_style('GostHeading1', WD_STYLE_TYPE.PARAGRAPH)
@@ -160,7 +160,7 @@ def parse_xml_to_docx(xml_file: str, input_docx_file: str, output_docx_file: str
                     if rows:
                         cols_count = max(len(row.findall('th') + row.findall('td')) for row in rows)
                         table = doc.add_table(rows=len(rows), cols=cols_count)
-                        table.style = 'Table Grid'
+                        table.style = 'Table Pragraph'
                         for r_idx, row in enumerate(rows):
                             cells = row.findall('th') + row.findall('td')
                             for c_idx, cell in enumerate(cells):
