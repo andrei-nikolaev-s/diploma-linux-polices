@@ -1,177 +1,350 @@
 import xml.etree.ElementTree as ET
 import re
-from docx.document import Document as DocumentObject
+import os
+from PIL import Image, ImageOps
 from docx import Document
 from docx.shared import Pt, Cm, Mm
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.table import WD_ROW_HEIGHT_RULE
 
 TEMPLATE = "template/template.docx"
 TEMPALTE_XML = "template/template.xml"
 OUTPUT_DOCX = "data/diploma.docx"
+TEMP_IMG = "data/.tmp.png"
 
-def get_or_add_style(doc: DocumentObject, style_name: str, type: WD_STYLE_TYPE = WD_STYLE_TYPE.PARAGRAPH):
-    try:
-        style_id = doc.styles.get_style_id(style_name, type)
-        if not style_id:
-            raise ValueError
+# Алфавит для нумерованных списков (по ГОСТ исключаются: Ё, З, Й, О, Ч, Ь, Ъ, Ы)
+RU_ALPHABET = list("абвгдежиклмнпрстуфхцшщэюя")
+
+def setup_styles(doc):
+    """Создает и настраивает все необходимые стили по ГОСТу"""
+    styles = doc.styles
+
+    def create_or_get_style(name, base_type=WD_STYLE_TYPE.PARAGRAPH):
+        try:
+            return styles[name]
+        except KeyError:
+            return styles.add_style(name, base_type)
+
+    # Основной текст (14 шрифт, 1.5 интервал, абзацный отступ 1.25 см)
+    main_style = create_or_get_style('GostMainText')
+    main_style.font.name = 'Times New Roman'
+    main_style.font.size = Pt(14)
+    main_format = main_style.paragraph_format
+    main_format.line_spacing = 1.5
+    main_format.first_line_indent = Cm(1.25)
+    main_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    main_format.space_before = Pt(0)
+    main_format.space_after = Pt(0)
+    main_format.left_indent = Mm(5)
+    main_format.right_indent = Mm(3)
+
+    # Пустая строка (для отступов) - c красной строкой, чтобы маркеры ¶ стояли ровно
+    empty_style = create_or_get_style('GostEmptyLine')
+    empty_style.font.name = 'Times New Roman'
+    empty_style.font.size = Pt(14)
+    empty_format = empty_style.paragraph_format
+    empty_format.left_indent = Mm(5)
+    empty_format.right_indent = Mm(3)
+    empty_format.line_spacing = 1
+    empty_format.first_line_indent = Cm(1.25)
+    empty_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    empty_format.space_before = Pt(0)
+    empty_format.space_after = Pt(0)
+
+    # Заголовок раздела (H1) - Введение, Заключение (по центру)
+    h1_style = create_or_get_style('GostHeading1')
+    h1_style.font.name = 'Times New Roman'
+    h1_style.font.size = Pt(16)
+    h1_style.font.bold = True
+    h1_style.first_line_indent = Cm(1.25)
+    h1_style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    h1_style.paragraph_format.line_spacing = 1
+    h1_style.paragraph_format.space_before = Pt(0)
+    h1_style.paragraph_format.space_after = Pt(0)
+    h1_style.left_indent = Mm(5)
+    h1_style.right_indent = Mm(3)
+
+    # Нумерованный заголовок раздела (H2) - 1 Теоретическая часть (по левому краю с отступом)
+    h2_style = create_or_get_style('GostHeading2')
+    h2_style.font.name = 'Times New Roman'
+    h2_style.font.size = Pt(16)
+    h2_style.font.bold = True
+    h2_style.paragraph_format.first_line_indent = Cm(1.25)
+    h2_style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    h2_style.paragraph_format.line_spacing = 1
+    h2_style.paragraph_format.space_before = Pt(0)
+    h2_style.paragraph_format.space_after = Pt(0)
+    h2_style.left_indent = Mm(5)
+    h2_style.right_indent = Mm(3)
+
+    # Заголовок подраздела (H3) - 1.1 Обзор систем... (14 шрифт)
+    h3_style = create_or_get_style('GostHeading3')
+    h3_style.font.name = 'Times New Roman'
+    h3_style.font.size = Pt(14)
+    h3_style.font.bold = True
+    h3_style.paragraph_format.first_line_indent = Cm(1.25)
+    h3_style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    h3_style.paragraph_format.line_spacing = 1
+    h3_style.paragraph_format.space_before = Pt(0)
+    h3_style.paragraph_format.space_after = Pt(0)
+    h3_style.left_indent = Mm(5)
+    h3_style.right_indent = Mm(3)
+
+    # Заголовки таблиц и рисунков
+    caption_style = create_or_get_style('GostCaption')
+    caption_style.font.name = 'Times New Roman'
+    caption_style.font.size = Pt(14)
+    caption_style.paragraph_format.line_spacing = 1.5
+    caption_style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    caption_style.paragraph_format.first_line_indent = Pt(0)
+    caption_style.paragraph_format.space_before = Pt(0)
+    caption_style.paragraph_format.space_after = Pt(0)
+    caption_style.left_indent = Mm(5)
+    caption_style.right_indent = Mm(3)
+
+def add_empty_lines(doc, count=2):
+    """Добавляет пустые абзацы для отступов между элементами"""
+    for _ in range(count):
+        doc.add_paragraph(style='GostEmptyLine')
+
+def process_inline_elements(paragraph, elem):
+    """Обрабатывает текст и вложенные теги (например, ссылки) внутри абзаца"""
+    if elem.text:
+        paragraph.add_run(elem.text)
     
-        style = doc.styles.get_by_id(style_id, type)
-        if not style:
-            raise ValueError
-    except:
-        style = doc.styles.add_style(style_name, type)
+    for child in elem:
+        if child.tag == 'cite':
+            cite_text = f"[{child.get('id')}"
+            if child.get('page'):
+                cite_text += f", с. {child.get('page')}"
+            cite_text += "]"
+            paragraph.add_run(cite_text)
+        
+        if child.tail:
+            paragraph.add_run(child.tail)
+
+def process_list(doc, list_elem, depth=0):
+    """Рекурсивная обработка списков (маркированных и нумерованных)"""
+    is_ordered = (list_elem.tag == 'ol')
+    items = list_elem.findall('li')
     
-    return style
+    for idx, li in enumerate(items):
+        p = doc.add_paragraph(style='GostMainText')
+        
+        if not is_ordered:
+            prefix = "– " # Дефис для маркированного списка
+        else:
+            if depth == 0: # 1-й уровень вложенности: а), б), в)
+                prefix = f"{RU_ALPHABET[idx % len(RU_ALPHABET)]}) "
+            else: # 2-й уровень вложенности: 1), 2), 3)
+                prefix = f"{idx + 1}) "
+        
+        p.add_run(prefix)
+        process_inline_elements(p, li)
+        
+        # Поиск вложенных списков
+        for child in li:
+            if child.tag in ['ul', 'ol']:
+                process_list(doc, child, depth + 1)
 
-def setup_document(docx_file: str):
-    doc = Document(docx_file)
+def apply_table_grid_style(table, doc):
+    """Пытается задать таблице стиль с рамками (сеткой) с учетом локализации Word."""
+    possible_styles = ['Сетка таблицы', 'Table Grid', 'TableGrid', 'Обычная таблица', 'Normal Table']
+    for style_name in possible_styles:
+        try:
+            table.style = style_name
+            return
+        except KeyError:
+            continue
+
+def indent_table(table, left_indent, right_indent, weights):
+    # Convert to twips (1 inch = 1440 twips)
+    left_twips = left_indent/635
+    right_twips = right_indent/635
+    # Access the table properties (tblPr)
+    tbl_pr = table._element.xpath('w:tblPr')[0]
     
-    # Стиль для параграфа по умолчанию (Default Paragraph)
-    default_style = get_or_add_style(doc, 'Default Paragraph')
-    default_font = default_style.font
-    default_font.name = 'Times New Roman'
-    default_font.size = Pt(14)
-    paragraph_format = default_style.paragraph_format
-    paragraph_format.line_spacing = 1.5
-    paragraph_format.first_line_indent = Cm(1.25)
-    paragraph_format.left_indent = Mm(5)
-    paragraph_format.right_indent = Mm(5)
-    paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-    paragraph_format.space_after = Pt(0)
-
-    # Стиль для таблиц (Table Pragraph)
-    table_style = get_or_add_style(doc, 'Table Pragraph', WD_STYLE_TYPE.TABLE)
-    table_font = table_style.font
-    table_font.name = 'Times New Roman'
-    table_font.size = Pt(12)
-    table_format = table_style.paragraph_format
-    table_format.line_spacing = 1.5
-    table_format.first_line_indent = Cm(1.25)
-    table_format.left_indent = Mm(5)
-    table_format.right_indent = Mm(5)
-    table_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-    table_format.space_after = Pt(0)
-
-    # Настройка стиля Заголовок 1 (h1)
-    h1_style = doc.styles.add_style('GostHeading1', WD_STYLE_TYPE.PARAGRAPH)
-    h1_font = h1_style.font
-    h1_font.name = 'Times New Roman'
-    h1_font.size = Pt(16)
-    h1_font.bold = True
-    h1_font.color.rgb = None # Черный
-    h1_format = h1_style.paragraph_format
-    h1_format.line_spacing = 1
-    h1_format.left_indent = Mm(5)
-    h1_format.right_indent = Mm(5)
-    h1_format.space_after = Pt(0)
-    h1_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
-
-    # Настройка стиля Заголовок 2(h2)
-    h2_style = doc.styles.add_style('GostHeading2', WD_STYLE_TYPE.PARAGRAPH)
-    h2_font = h2_style.font
-    h2_font.name = 'Times New Roman'
-    h2_font.size = Pt(16)
-    h2_font.bold = True
-    h2_font.color.rgb = None # Черный
-    h2_format = h2_style.paragraph_format
-    h2_format.line_spacing = 1
-    h2_format.left_indent = Mm(5)
-    h2_format.right_indent = Mm(5)
-    h2_format.first_line_indent = Cm(1.25)
-    h2_format.space_before = Pt(0)
-    h2_format.space_after = Pt(0)
-    h2_format.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    # Create or find the table indent element (tblInd)
+    tbl_ind = OxmlElement('w:tblInd')
+    tbl_ind.set(qn('w:w'), str(left_twips))
+    tbl_ind.set(qn('w:type'), 'dxa')
     
-    # Настройка стиля Заголовок 3 (h3)
-    h3_style = doc.styles.add_style('GostHeading3', WD_STYLE_TYPE.PARAGRAPH)
-    h3_font = h3_style.font
-    h3_font.name = 'Times New Roman'
-    h3_font.size = Pt(14)
-    h3_font.bold = True
-    h3_font.color.rgb = None
-    h3_format = h3_style.paragraph_format
-    h3_format.line_spacing = 1
-    h3_format.first_line_indent = Cm(1.25)
-    h3_format.left_indent = Mm(5)
-    h3_format.right_indent = Mm(5)
-    h3_format.space_before = Pt(0)
-    h3_format.space_after = Pt(0)
-    h3_format.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    tbl_pr.append(tbl_ind)
 
-    return doc
+    total_width = Cm(17.5) - left_twips - right_twips
+    total_weights = sum(weights)
+    col_width = total_width / total_weights
+    print("Total", total_width)
+    print("col", col_width)
+    print("col back", col_width*total_weights)
+
+
+    table.width = total_width
+    back = 0
+    for col_id, col in enumerate(table.columns):
+        col.width = int(col_width*weights[col_id])
+        back += col.width
+    
+    print("compile back", back)
+
+    for row in table.rows:
+        back = 0
+        for col_id, cell in enumerate(row.cells):
+            cell.width = col_width*weights[col_id]
+            back += cell.width
+        
+        print("compile back row", back)
 
 def parse_xml_to_docx(xml_file: str, input_docx_file: str, output_docx_file: str):
     tree = ET.parse(xml_file)
     root = tree.getroot()
-    doc = setup_document(input_docx_file)
+    
+    try:
+        doc = Document(input_docx_file)
+    except Exception:
+        doc = Document()
+    
+    setup_styles(doc)
+
+    table_count = 1
+    image_count = 1
 
     for sec_idx, section in enumerate(root.findall('section')):
         if sec_idx > 0:
             doc.add_page_break()
         
-        last_header = False
-        for elem in section:
-            if last_header:
-                doc.add_paragraph(style='GostHeading3')
-                doc.add_paragraph(style='GostHeading3')
+        prev_was_header = False
+        is_first_in_section = True  # Флаг начала страницы/раздела
 
-            if re.match(r'h\d', elem.tag):
-                if elem.tag == 'h1':
+        for elem in section:
+            tag = elem.tag
+
+            # ОБРАБОТКА ЗАГОЛОВКОВ
+            if re.match(r'h\d', tag):
+                # Добавляем отступ ПЕРЕД заголовком только если это НЕ начало страницы
+                # и если перед ним не было другого заголовка
+                if not is_first_in_section and not prev_was_header:
+                    add_empty_lines(doc, 2)
+                
+                if tag == 'h1':
                     doc.add_paragraph(elem.get('text'), style='GostHeading1')
-                elif elem.tag == 'h2':
+                elif tag == 'h2':
                     doc.add_paragraph(elem.get('text'), style='GostHeading2')
-                elif elem.tag == 'h3':
+                elif tag == 'h3':
                     doc.add_paragraph(elem.get('text'), style='GostHeading3')
                 
-                last_header = True
-            else:
-                if elem.tag == 'p':
-                    # Обработка текста и цитат
-                    p = doc.add_paragraph(style='Default Paragraph')
-                    if elem.text:
-                        p.add_run(elem.text)
-                    for child in elem:
-                        if child.tag == 'cite':
-                            cite_text = f"[{child.get('id')}"
-                            if child.get('page'):
-                                cite_text += f", c. {child.get('page')}"
-                            cite_text += "]"
-                            p.add_run(cite_text)
-                        if child.tail:
-                            p.add_run(child.tail)
-                elif elem.tag == 'ul':
-                    for li in elem.findall('li'):
-                        p = doc.add_paragraph(f"- {li.text}", style='Default Paragraph')
-                elif elem.tag == 'ol':
-                    for idx, li in enumerate(elem.findall('li'), 1):
-                        p = doc.add_paragraph(f"{idx}) {li.text}", style='Default Paragraph')
-                elif elem.tag == 'image':
-                    p = doc.add_paragraph()
-                    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    p.add_run(f"[{elem.get('src')}]").bold = True
-                    p_title = doc.add_paragraph(f"Рисунок X – {elem.get('title')}", style='Default Paragraph')
-                    p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    p_title.paragraph_format.first_line_indent = 0
-                elif elem.tag == 'table':
-                    title = elem.get('title')
-                    doc.add_paragraph(f"Таблица X – {title}", style='Default Paragraph')
-                    rows = elem.findall('tr')
-                    if rows:
-                        cols_count = max(len(row.findall('th') + row.findall('td')) for row in rows)
-                        table = doc.add_table(rows=len(rows), cols=cols_count)
-                        table.style = 'Table Pragraph'
-                        for r_idx, row in enumerate(rows):
-                            cells = row.findall('th') + row.findall('td')
-                            for c_idx, cell in enumerate(cells):
-                                table.cell(r_idx, c_idx).text = cell.text if cell.text else ""
-                elif elem.tag == 'formula':
-                    p = doc.add_paragraph()
-                    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    p.paragraph_format.first_line_indent = 0
-                    p.add_run(f"{elem.get('text')}      ({elem.get('number')})")
+                # Добавляем отступ ПОСЛЕ заголовка (всегда)
+                add_empty_lines(doc, 2)
+                prev_was_header = True
+
+            # ОБРАБОТКА АБЗАЦЕВ
+            elif tag == 'p':
+                prev_was_header = False
+                p = doc.add_paragraph(style='GostMainText')
+                process_inline_elements(p, elem)
+
+            # ОБРАБОТКА СПИСКОВ
+            elif tag in ['ul', 'ol']:
+                prev_was_header = False
+                process_list(doc, elem)
+
+            # ОБРАБОТКА ИЗОБРАЖЕНИЙ
+            elif tag == 'image':
+                prev_was_header = False
+                if not is_first_in_section:
+                    add_empty_lines(doc, 1)
                 
-                last_header = False
+                p_img = doc.add_paragraph(style='GostCaption')
+                p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                if os.path.exists(elem.get('src')):
+                    image = Image.open(elem.get('src'))
+                    bordered_image = ImageOps.expand(image, border=3, fill='black')
+                    bordered_image.save(TEMP_IMG)
+                    p_img.add_run().add_picture(TEMP_IMG, width=Cm(14))
+                    os.remove(TEMP_IMG)
+                else:
+                    p_img.add_run(f"[{elem.get('src')}]").bold = True
+                
+                p_title = doc.add_paragraph(f"Рисунок {image_count} – {elem.get('title')}", style='GostCaption')
+                p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                
+                add_empty_lines(doc, 1)
+                image_count += 1
+
+            # ОБРАБОТКА ТАБЛИЦ
+            elif tag == 'table':
+                prev_was_header = False
+                if not is_first_in_section:
+                    add_empty_lines(doc, 1)
+                
+                title = elem.get('title')
+                p_title = doc.add_paragraph(f"Таблица {table_count} – {title}", style='GostCaption')
+                
+                rows = elem.findall('tr')
+                if rows:
+                    cols_count = max(len(row.findall('th') + row.findall('td')) for row in rows)
+                    table = doc.add_table(rows=len(rows), cols=cols_count)
+                    
+                    apply_table_grid_style(table, doc)
+                    
+                    weights = []
+                    for r_idx, row_el in enumerate(rows):
+                        tr = table.rows[r_idx]
+                        tr.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+                        tr.height = Mm(15) if r_idx == 0 else Mm(8)
+                        
+                        cells = row_el.findall('th') + row_el.findall('td')
+                        for c_idx, cell_el in enumerate(cells):
+                            tc = tr.cells[c_idx]
+                            
+                            tc.text = "" 
+                            p_cell = tc.paragraphs[0]
+                            p_cell.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                            
+                            if cell_el.tag == "th":
+                                weights.append(int(cell_el.get("weight", 1)))
+
+                            run = p_cell.add_run(cell_el.text if cell_el.text else "")
+                            run.font.name = 'Times New Roman'
+                            run.font.size = Pt(12)
+
+                    indent_table(table, Mm(5), Mm(3), weights)
+                add_empty_lines(doc, 1)
+                table_count += 1
+
+            # ОБРАБОТКА ФОРМУЛ
+            elif tag == 'formula':
+                prev_was_header = False
+                if not is_first_in_section:
+                    add_empty_lines(doc, 2)
+                
+                table = doc.add_table(rows=1, cols=3)
+                table.autofit = False
+                table.columns[0].width = Cm(2)
+                table.columns[1].width = Cm(13)
+                table.columns[2].width = Cm(2)
+                
+                mid_p = table.cell(0, 1).paragraphs[0]
+                mid_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                run_f = mid_p.add_run(elem.get('text', ''))
+                run_f.font.name = 'Times New Roman'
+                run_f.font.size = Pt(14)
+                
+                right_p = table.cell(0, 2).paragraphs[0]
+                right_p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+                run_n = right_p.add_run(f"({elem.get('number', '')})")
+                run_n.font.name = 'Times New Roman'
+                run_n.font.size = Pt(14)
+
+                add_empty_lines(doc, 2)
+            
+            # Как только мы добавили хотя бы один элемент в `<section>`, 
+            # мы больше не находимся в начале страницы
+            is_first_in_section = False
 
     doc.save(output_docx_file)
     print(f"Файл {output_docx_file} успешно создан!")
