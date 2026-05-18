@@ -52,8 +52,8 @@ echo "-------------------------------------------------"
 log_info "Применение настроек к '$CON_NAME'..."
 
 # Перевод в ручной режим и запись параметров
-nmcli connection modify "$CON_NAME" ipv4.method manual
 nmcli connection modify "$CON_NAME" ipv4.addresses "$USER_IP"
+nmcli connection modify "$CON_NAME" ipv4.method manual
 
 if [ -n "$USER_DNS" ]; then
     nmcli connection modify "$CON_NAME" ipv4.dns "$USER_DNS"

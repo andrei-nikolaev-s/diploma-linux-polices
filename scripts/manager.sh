@@ -9,7 +9,7 @@ YELLOW='\033[0;33m'
 CYAN='\033[0;36m'
 NC='\033[0m'
 
-# Определение директории
+# Определение директории (поддержка сетевых папок)
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &> /dev/null && pwd)"
 
 if [[ $EUID -ne 0 ]]; then
@@ -29,10 +29,11 @@ while true; do
     echo " 4. Авторизация в домене Active Directory"
     echo " 5. Установка нативных пакетов (r7-office и 1c-preinstall)"
     echo " 6. Установка сторонних пакетов (.rpm, .run, bash)"
+    echo " 7. Синхронизация политик (Установка/Обновление/Удаление)"
     echo " 0. Выход"
     echo -e "${CYAN}=================================================${NC}"
     
-    read -p "Выберите действие (0-6): " CHOICE
+    read -p "Выберите действие (0-7): " CHOICE
 
     case "$CHOICE" in
         1) bash "$SCRIPTS_DIR/setup_sudo.sh" "$(read -p "Введите имя пользователя: " u; echo $u)" ;;
@@ -40,11 +41,12 @@ while true; do
         3) bash "$SCRIPTS_DIR/network_static.sh" ;;
         4) bash "$SCRIPTS_DIR/domain_join.sh" ;;
         5) bash "$SCRIPTS_DIR/install_packages.sh" ;;
-        6) 
-            if [[ -f "$SCRIPTS_DIR/install_third_party.sh" ]]; then
-                bash "$SCRIPTS_DIR/install_third_party.sh"
+        6) bash "$SCRIPTS_DIR/install_third_party.sh" ;;
+        7) 
+            if [[ -f "$SCRIPTS_DIR/policy_engine.sh" ]]; then
+                bash "$SCRIPTS_DIR/policy_engine.sh"
             else
-                echo -e "${RED}[ОШИБКА] Модуль install_third_party.sh не найден.${NC}"
+                echo -e "${RED}[ОШИБКА] Модуль policy_engine.sh не найден.${NC}"
             fi
             ;;
         0) echo -e "${GREEN}Выход. До свидания!${NC}"; exit 0 ;;
