@@ -130,7 +130,7 @@ if id -nG "$CURRENT_USER" | grep -qw "teachers"; then
 fi
 EOF
 
-# 6. ПОЛЕЗНАЯ НАГРУЗКА 2 (Ваш файл desktop)
+# 6. ПОЛЕЗНАЯ НАГРУЗКА 2
 cat << 'EOF' > "$POLICY_DIR/payload/mount-shares.desktop"
 [Desktop Entry]
 Type=Application

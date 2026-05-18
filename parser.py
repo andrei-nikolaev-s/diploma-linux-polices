@@ -42,6 +42,31 @@ def setup_styles(doc):
     main_format.left_indent = Mm(5)
     main_format.right_indent = Mm(3)
 
+    additional_style = create_or_get_style('GostAdditionalText')
+    additional_style.font.name = 'Times New Roman'
+    additional_style.font.size = Pt(12)
+    additional_format = additional_style.paragraph_format
+    additional_format.line_spacing = 1.5
+    additional_format.first_line_indent = Cm(1.25)
+    additional_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    additional_format.space_before = Pt(0)
+    additional_format.space_after = Pt(0)
+    additional_format.left_indent = Mm(5)
+    additional_format.right_indent = Mm(3)
+
+    bullet_style = create_or_get_style('GostBullet')
+    bullet_style.base_style = doc.styles['List Bullet']
+    bullet_style.font.name = 'Times New Roman'
+    bullet_style.font.size = Pt(14)
+    bullet_format = bullet_style.paragraph_format
+    bullet_format.line_spacing = 1.5
+    bullet_format.first_line_indent = Cm(1.25)
+    bullet_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    bullet_format.space_before = Pt(0)
+    bullet_format.space_after = Pt(0)
+    bullet_format.left_indent = Mm(5)
+    bullet_format.right_indent = Mm(3)
+
     # Пустая строка (для отступов) - c красной строкой, чтобы маркеры ¶ стояли ровно
     empty_style = create_or_get_style('GostEmptyLine')
     empty_style.font.name = 'Times New Roman'
@@ -106,10 +131,49 @@ def setup_styles(doc):
     caption_style.left_indent = Mm(5)
     caption_style.right_indent = Mm(3)
 
+def delete_paragraph(paragraph):
+    p = paragraph._element
+    p.getparent().remove(p)
+    paragraph._p = paragraph._element = None
+
 def add_empty_lines(doc, count=2):
     """Добавляет пустые абзацы для отступов между элементами"""
     for _ in range(count):
         doc.add_paragraph(style='GostEmptyLine')
+
+def change_bullet_character(doc, new_char="-", font_name="Arial"):
+    """Меняет символ стандартного маркера в документе Word"""
+    # Получаем доступ к элементу нумерации (numbering) внутри документа
+    numbering_part = doc.part.numbering_part
+    numbering_element = numbering_part.element
+    
+    # Ищем определение формата списка (обычно для List Bullet это numId=1 или abstractNumId=0)
+    # Нам нужно найти тег <w:lvl>, который отвечает за первый уровень списка
+    for abstract_num in numbering_element.findall(qn('w:abstractNum')):
+        for lvl in abstract_num.findall(qn('w:lvl')):
+            # Проверяем, что это маркированный список (bullet)
+            num_fmt = lvl.find(qn('w:numFmt'))
+            if num_fmt is not None and num_fmt.get(qn('w:val')) == 'bullet':
+                
+                # 1. Меняем сам символ маркера в теге <w:lvlText>
+                lvl_text = lvl.find(qn('w:lvlText'))
+                if lvl_text is not None:
+                    lvl_text.set(qn('w:val'), new_char)
+                
+                # 2. Меняем шрифт маркера в теге <w:rPr> (чтобы символ отображался корректно)
+                r_pr = lvl.find(qn('w:rPr'))
+                if r_pr is None:
+                    r_pr = OxmlElement('w:rPr')
+                    lvl.append(r_pr)
+                
+                r_fonts = r_pr.find(qn('w:rFonts'))
+                if r_fonts is None:
+                    r_fonts = OxmlElement('w:rFonts')
+                    r_pr.append(r_fonts)
+                
+                # Устанавливаем шрифт, поддерживающий ваш символ
+                r_fonts.set(qn('w:ascii'), font_name)
+                r_fonts.set(qn('w:hAnsi'), font_name)
 
 def process_inline_elements(paragraph, elem):
     """Обрабатывает текст и вложенные теги (например, ссылки) внутри абзаца"""
@@ -118,11 +182,12 @@ def process_inline_elements(paragraph, elem):
     
     for child in elem:
         if child.tag == 'cite':
-            cite_text = f"[{child.get('id')}"
-            if child.get('page'):
-                cite_text += f", с. {child.get('page')}"
-            cite_text += "]"
-            paragraph.add_run(cite_text)
+            pass
+            # cite_text = f"[{child.get('id')}"
+            # if child.get('page'):
+            #     cite_text += f", с. {child.get('page')}"
+            # cite_text += "]"
+            # paragraph.add_run(cite_text)
         
         if child.tail:
             paragraph.add_run(child.tail)
