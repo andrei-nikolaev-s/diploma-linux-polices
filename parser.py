@@ -1,6 +1,7 @@
 import xml.etree.ElementTree as ET
 import re
 import os
+import sys
 from PIL import Image, ImageOps
 from docx import Document
 from docx.shared import Pt, Cm, Mm
@@ -18,6 +19,11 @@ TEMP_IMG = "data/.tmp.png"
 
 # Алфавит для нумерованных списков (по ГОСТ исключаются: Ё, З, Й, О, Ч, Ь, Ъ, Ы)
 RU_ALPHABET = list("абвгдежиклмнпрстуфхцшщэюя")
+
+USE_IMAGE_BORDER = "--image-border" in sys.argv or "-b" in sys.argv
+IMAGE_WIDTH = Cm(14)
+IMAGE_BORDER_WIDTH = Pt(4)
+
 
 def setup_styles(doc):
     """Создает и настраивает все необходимые стили по ГОСТу"""
@@ -55,7 +61,6 @@ def setup_styles(doc):
     additional_format.right_indent = Mm(3)
 
     bullet_style = create_or_get_style('GostBullet')
-    bullet_style.base_style = doc.styles['List Bullet']
     bullet_style.font.name = 'Times New Roman'
     bullet_style.font.size = Pt(14)
     bullet_format = bullet_style.paragraph_format
@@ -141,54 +146,12 @@ def add_empty_lines(doc, count=2):
     for _ in range(count):
         doc.add_paragraph(style='GostEmptyLine')
 
-def change_bullet_character(doc, new_char="-", font_name="Arial"):
-    """Меняет символ стандартного маркера в документе Word"""
-    # Получаем доступ к элементу нумерации (numbering) внутри документа
-    numbering_part = doc.part.numbering_part
-    numbering_element = numbering_part.element
-    
-    # Ищем определение формата списка (обычно для List Bullet это numId=1 или abstractNumId=0)
-    # Нам нужно найти тег <w:lvl>, который отвечает за первый уровень списка
-    for abstract_num in numbering_element.findall(qn('w:abstractNum')):
-        for lvl in abstract_num.findall(qn('w:lvl')):
-            # Проверяем, что это маркированный список (bullet)
-            num_fmt = lvl.find(qn('w:numFmt'))
-            if num_fmt is not None and num_fmt.get(qn('w:val')) == 'bullet':
-                
-                # 1. Меняем сам символ маркера в теге <w:lvlText>
-                lvl_text = lvl.find(qn('w:lvlText'))
-                if lvl_text is not None:
-                    lvl_text.set(qn('w:val'), new_char)
-                
-                # 2. Меняем шрифт маркера в теге <w:rPr> (чтобы символ отображался корректно)
-                r_pr = lvl.find(qn('w:rPr'))
-                if r_pr is None:
-                    r_pr = OxmlElement('w:rPr')
-                    lvl.append(r_pr)
-                
-                r_fonts = r_pr.find(qn('w:rFonts'))
-                if r_fonts is None:
-                    r_fonts = OxmlElement('w:rFonts')
-                    r_pr.append(r_fonts)
-                
-                # Устанавливаем шрифт, поддерживающий ваш символ
-                r_fonts.set(qn('w:ascii'), font_name)
-                r_fonts.set(qn('w:hAnsi'), font_name)
-
 def process_inline_elements(paragraph, elem):
-    """Обрабатывает текст и вложенные теги (например, ссылки) внутри абзаца"""
+    """Обрабатывает текст и вложенные теги внутри абзаца"""
     if elem.text:
         paragraph.add_run(elem.text)
     
-    for child in elem:
-        if child.tag == 'cite':
-            pass
-            # cite_text = f"[{child.get('id')}"
-            # if child.get('page'):
-            #     cite_text += f", с. {child.get('page')}"
-            # cite_text += "]"
-            # paragraph.add_run(cite_text)
-        
+    for child in elem:        
         if child.tail:
             paragraph.add_run(child.tail)
 
@@ -198,17 +161,15 @@ def process_list(doc, list_elem, depth=0):
     items = list_elem.findall('li')
     
     for idx, li in enumerate(items):
-        p = doc.add_paragraph(style='GostMainText')
-        
-        if not is_ordered:
-            prefix = "– " # Дефис для маркированного списка
-        else:
-            if depth == 0: # 1-й уровень вложенности: а), б), в)
-                prefix = f"{RU_ALPHABET[idx % len(RU_ALPHABET)]}) "
-            else: # 2-й уровень вложенности: 1), 2), 3)
-                prefix = f"{idx + 1}) "
-        
-        p.add_run(prefix)
+        p = doc.add_paragraph(style='GostOrdered' if is_ordered else 'GostBullet')
+
+        li.text = li.text[0].lower() + li.text[1:]
+        if idx == len(items) - 1:
+            if not li.text.endswith("."):
+                li.text += "."
+        elif not li.text.endswith(";"):
+            li.text += ";"
+
         process_inline_elements(p, li)
         
         # Поиск вложенных списков
@@ -243,26 +204,18 @@ def indent_table(table, left_indent, right_indent, weights):
     total_width = Cm(17.5) - left_twips - right_twips
     total_weights = sum(weights)
     col_width = total_width / total_weights
-    print("Total", total_width)
-    print("col", col_width)
-    print("col back", col_width*total_weights)
-
 
     table.width = total_width
     back = 0
     for col_id, col in enumerate(table.columns):
         col.width = int(col_width*weights[col_id])
         back += col.width
-    
-    print("compile back", back)
 
     for row in table.rows:
         back = 0
         for col_id, cell in enumerate(row.cells):
             cell.width = col_width*weights[col_id]
             back += cell.width
-        
-        print("compile back row", back)
 
 def parse_xml_to_docx(xml_file: str, input_docx_file: str, output_docx_file: str):
     tree = ET.parse(xml_file)
@@ -282,9 +235,12 @@ def parse_xml_to_docx(xml_file: str, input_docx_file: str, output_docx_file: str
         if sec_idx > 0:
             doc.add_page_break()
         
-        prev_was_header = False
         is_first_in_section = True  # Флаг начала страницы/раздела
-
+        is_appendix = True if section.get("is_appendix") else False
+        
+        if is_appendix:
+            image_count = 1
+            
         for elem in section:
             tag = elem.tag
 
@@ -292,7 +248,7 @@ def parse_xml_to_docx(xml_file: str, input_docx_file: str, output_docx_file: str
             if re.match(r'h\d', tag):
                 # Добавляем отступ ПЕРЕД заголовком только если это НЕ начало страницы
                 # и если перед ним не было другого заголовка
-                if not is_first_in_section and not prev_was_header:
+                if not is_first_in_section:
                     add_empty_lines(doc, 2)
                 
                 if tag == 'h1':
@@ -302,39 +258,39 @@ def parse_xml_to_docx(xml_file: str, input_docx_file: str, output_docx_file: str
                 elif tag == 'h3':
                     doc.add_paragraph(elem.get('text'), style='GostHeading3')
                 
-                # Добавляем отступ ПОСЛЕ заголовка (всегда)
-                add_empty_lines(doc, 2)
-                prev_was_header = True
+                if tag != "h2": 
+                    add_empty_lines(doc, 2)
 
             # ОБРАБОТКА АБЗАЦЕВ
             elif tag == 'p':
-                prev_was_header = False
                 p = doc.add_paragraph(style='GostMainText')
                 process_inline_elements(p, elem)
 
             # ОБРАБОТКА СПИСКОВ
             elif tag in ['ul', 'ol']:
-                prev_was_header = False
                 process_list(doc, elem)
 
             # ОБРАБОТКА ИЗОБРАЖЕНИЙ
             elif tag == 'image':
-                prev_was_header = False
                 if not is_first_in_section:
                     add_empty_lines(doc, 1)
                 
                 p_img = doc.add_paragraph(style='GostCaption')
                 p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 if os.path.exists(elem.get('src')):
-                    image = Image.open(elem.get('src'))
-                    bordered_image = ImageOps.expand(image, border=3, fill='black')
-                    bordered_image.save(TEMP_IMG)
-                    p_img.add_run().add_picture(TEMP_IMG, width=Cm(14))
-                    os.remove(TEMP_IMG)
+                    if USE_IMAGE_BORDER:
+                        image = Image.open(elem.get('src'))
+                        twips_per_pixel = int(IMAGE_WIDTH/image.width)
+                        bordered_image = ImageOps.expand(image, border=IMAGE_BORDER_WIDTH//twips_per_pixel, fill='black')
+                        bordered_image.save(TEMP_IMG)
+                        p_img.add_run().add_picture(TEMP_IMG, width=Cm(14))
+                        os.remove(TEMP_IMG)
+                    else:
+                        p_img.add_run().add_picture(elem.get('src'), width=Cm(14))
                 else:
                     p_img.add_run(f"[{elem.get('src')}]").bold = True
                 
-                p_title = doc.add_paragraph(f"Рисунок {image_count} – {elem.get('title')}", style='GostCaption')
+                p_title = doc.add_paragraph(f"{elem.get('title')}", style='GostCaption')
                 p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 
                 add_empty_lines(doc, 1)
@@ -342,7 +298,6 @@ def parse_xml_to_docx(xml_file: str, input_docx_file: str, output_docx_file: str
 
             # ОБРАБОТКА ТАБЛИЦ
             elif tag == 'table':
-                prev_was_header = False
                 if not is_first_in_section:
                     add_empty_lines(doc, 1)
                 
@@ -383,7 +338,6 @@ def parse_xml_to_docx(xml_file: str, input_docx_file: str, output_docx_file: str
 
             # ОБРАБОТКА ФОРМУЛ
             elif tag == 'formula':
-                prev_was_header = False
                 if not is_first_in_section:
                     add_empty_lines(doc, 2)
                 
